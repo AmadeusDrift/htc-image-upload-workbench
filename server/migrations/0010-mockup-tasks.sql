@@ -1,0 +1,1 @@
+CREATE TABLE IF NOT EXISTS mockup_tasks (taskId TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE, expectedImages INTEGER NOT NULL CHECK(expectedImages > 0));

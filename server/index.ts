@@ -14,13 +14,14 @@ import { exportSnapshotPage } from "./export-snapshot";
 import { MAX_EXPORT_PAGE_SIZE } from "../shared/export-limits";
 import { GLOBAL_UPLOAD_LIMIT, UPLOAD_CONFIRM_LIMIT, pruneUploadDemands, reserveUpload, reserveUploadBatch, stopUploadDemand, uploadDemand } from "./concurrency";
 import { operatorEntryEnabled, operatorEntryThrottled, operatorNameAllowed, operatorStatus } from "./operator-entry";
+import { PSD_USER, mockupEntry, checkMockupScope } from "./mockup-entry";
 type Permissions = {
   upload: boolean;
   view: boolean;
   export: boolean;
   delete: boolean;
 };
-type User = {
+export type User = {
   id: string;
   username: string;
   displayName: string;
@@ -263,6 +264,7 @@ function fileView(f: FileRow, origin: string) {
     groupId: f.groupId,
     name: f.name,
     relativePath: f.relativePath,
+    sha256: f.sha256,
     size: f.size,
     contentType: f.contentType,
     status,
@@ -347,10 +349,16 @@ async function handle(request: Request, env: Env) {
       operatorEntryEnabled: operatorEntryEnabled(env),
       batchUpload: true,
       packedUpload: true,
+      mockupUpload: true,
       limits: { global: 20, perDevice: 20, allocation: "dynamic-device" },
-      version: "1.5.1",
+      version: "1.6.0",
     });
   const b = method === "POST" || method === "PATCH" ? await parse(request) : {};
+  if (path === "/api/mockup-entry" && method === "POST") {
+    const device = text(b.deviceId, "设备", 120);
+    const operator = await mockupEntry(env, request, device, b.deviceProof, fail);
+    return json(await session(env, operator, device));
+  }
   if (path === "/api/operator-status" && method === "GET") {
     if (!operatorEntryEnabled(env)) fail(404, "入口未启用");
     return json(await operatorStatus(env.DB));
@@ -456,6 +464,7 @@ async function handle(request: Request, env: Env) {
     return new Response("Not found", { status: 404 });
   const batchLease = method === "POST" && path.match(/^\/api\/tasks\/([^/]+)\/(upload-leases|confirm-uploads|packs)$/);
   const { u, device, tokenHash } = await authenticate(request, env, batchLease ? batchLease[1] : undefined);
+  if (u.id === PSD_USER) await checkMockupScope(env.DB, device, path, method, b, fail);
   if (path === "/api/presence" && method === "GET")
     return json({ ok: true });
   if (path === "/api/presence/leave" && method === "POST") {
@@ -769,6 +778,10 @@ async function handle(request: Request, env: Env) {
   if (path === "/api/tasks" && method === "POST") {
     const groupId = text(b.groupId, "业务账号");
     await allow(env, u, groupId, "upload");
+    const sourceClient = b.sourceClient ?? "yuntu";
+    if (sourceClient !== "yuntu" && sourceClient !== "mockup") fail(400, "未知上传客户端");
+    if (sourceClient === "mockup" && (!b.clientTaskId || typeof b.expectedImages !== "number" || !Number.isSafeInteger(b.expectedImages) || b.expectedImages < 1))
+      fail(400, "套图任务缺少预期图片数量或批次号");
     const clientTaskId = b.clientTaskId;
     if (
       clientTaskId !== undefined &&
@@ -782,17 +795,26 @@ async function handle(request: Request, env: Env) {
       id:
         clientTaskId === undefined
           ? crypto.randomUUID()
-          : await sha(u.id + "/" + clientTaskId),
+          : await sha(u.id + (sourceClient === "mockup" ? "/mockup/" : "/") +
+              (u.id === PSD_USER ? device + "/" : "") + clientTaskId),
       groupId,
       userId: u.id,
       name: text(b.name, "任务名称", 200),
       createdAt: now(),
     };
-    const inserted = await env.DB.prepare(
+    const insertTask = env.DB.prepare(
       "INSERT OR IGNORE INTO tasks VALUES(?,?,?,?,?)",
     )
-      .bind(task.id, u.id, groupId, task.name, task.createdAt)
-      .run();
+      .bind(task.id, u.id, groupId, task.name, task.createdAt);
+    const inserted = sourceClient === "mockup" ? (await env.DB.batch([insertTask,
+      env.DB.prepare("INSERT OR IGNORE INTO mockup_tasks(taskId,expectedImages) VALUES(?,?)").bind(task.id,b.expectedImages),
+      ...(u.id === PSD_USER ? [env.DB.prepare("INSERT OR IGNORE INTO mockup_device_tasks(taskId,deviceId) VALUES(?,?)")
+        .bind(task.id,device)] : [])
+    ]))[0] : await insertTask.run();
+    if(sourceClient === "mockup"){
+      const tag=await env.DB.prepare("SELECT expectedImages FROM mockup_tasks WHERE taskId=?").bind(task.id).first<{expectedImages:number}>();
+      if(tag?.expectedImages!==b.expectedImages)fail(409,"批次预期数量不一致");
+    }
     const stored = await env.DB.prepare(
       "SELECT * FROM tasks WHERE id=? AND userId=?",
     )
@@ -805,7 +827,7 @@ async function handle(request: Request, env: Env) {
         id: stored.id,
         groupId: stored.groupId,
       });
-    return json({ task: stored });
+    return json({ task: {...stored,sourceClient} });
   }
   const taskFiles = path.match(/^\/api\/tasks\/([^/]+)\/files$/);
   if (taskFiles && method === "POST") {
@@ -841,27 +863,21 @@ async function handle(request: Request, env: Env) {
         expiresAt: new Date(Date.now() + UNFINISHED_RETENTION_MS).toISOString(),
       };
     });
-    await env.DB.batch(
-      files.map((f) =>
-        env.DB.prepare(
-          "INSERT OR IGNORE INTO files(id,clientId,taskId,groupId,userId,name,relativePath,size,contentType,sha256,objectKey,createdAt,expiresAt) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        ).bind(
-          f.id,
-          f.clientId,
-          t!.id,
-          t!.groupId,
-          u.id,
-          f.name,
-          f.relativePath,
-          f.size,
-          f.contentType,
-          f.sha256,
-          f.objectKey,
-          f.createdAt,
-          f.expiresAt,
-        ),
-      ),
-    );
+    // Thirteen bindings per row fit seven rows within D1's 100-parameter limit.
+    const rowsPerInsert = 7;
+    const inserts: D1PreparedStatement[] = [];
+    for (let start = 0; start < files.length; start += rowsPerInsert) {
+      const chunk = files.slice(start, start + rowsPerInsert);
+      const placeholders = chunk.map(() => "(?,?,?,?,?,?,?,?,?,?,?,?,?)").join(",");
+      const parameters = chunk.flatMap(f => [
+        f.id, f.clientId, t.id, t.groupId, u.id, f.name, f.relativePath,
+        f.size, f.contentType, f.sha256, f.objectKey, f.createdAt, f.expiresAt,
+      ]);
+      inserts.push(env.DB.prepare(
+        `INSERT OR IGNORE INTO files(id,clientId,taskId,groupId,userId,name,relativePath,size,contentType,sha256,objectKey,createdAt,expiresAt) VALUES ${placeholders}`,
+      ).bind(...parameters));
+    }
+    await env.DB.batch(inserts);
     // D1 accepts at most 100 bound parameters. Read only this registration
     // batch, including idempotent replays, instead of decoding the whole task.
     const clientIds = [...new Set(files.map((f) => f.clientId))];
@@ -950,7 +966,7 @@ async function handle(request: Request, env: Env) {
     where += " AND t.createdAt>=?";
     args.push(new Date(Date.now() - days * 86400000).toISOString());
     const rows = await env.DB.prepare(
-      `SELECT t.*,g.name groupName,COUNT(f.id) total,COALESCE(SUM(f.status='success'),0) success,COALESCE(SUM(f.status='failed'),0) failed,COALESCE(SUM(f.status='uploading'),0) uploading,COALESCE(SUM(CASE WHEN f.status='success' THEN f.size ELSE 0 END),0) bytes,COALESCE(MAX(f.completedAt),t.createdAt) finishedAt FROM tasks t JOIN groups g ON g.id=t.groupId LEFT JOIN files f ON f.taskId=t.id ${where} GROUP BY t.id ORDER BY t.createdAt DESC`,
+      `SELECT t.*,g.name groupName,CASE WHEN m.taskId IS NULL THEN 'yuntu' ELSE 'mockup' END sourceClient,COALESCE(m.expectedImages,COUNT(f.id)) total,COALESCE(SUM(f.status='success'),0) success,COALESCE(SUM(f.status='failed'),0) failed,COALESCE(SUM(f.status='uploading'),0) uploading,COALESCE(SUM(CASE WHEN f.status='success' THEN f.size ELSE 0 END),0) bytes,COALESCE(MAX(f.completedAt),t.createdAt) finishedAt FROM tasks t JOIN groups g ON g.id=t.groupId LEFT JOIN mockup_tasks m ON m.taskId=t.id LEFT JOIN files f ON f.taskId=t.id ${where} GROUP BY t.id ORDER BY t.createdAt DESC`,
     )
       .bind(...args)
       .all<Record<string, unknown>>();

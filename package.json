@@ -1,6 +1,6 @@
 {
   "name": "yuntu-workbench",
-  "version": "1.5.1",
+  "version": "1.6.0",
   "private": true,
   "description": "Company R2 image upload workbench",
   "main": "electron/main.cjs",
@@ -8,11 +8,13 @@
     "dev": "vite --host 127.0.0.1",
     "build:web": "vite build",
     "build:server": "node scripts/build-worker.mjs",
+    "build:mcp": "node scripts/build-mcp.cjs",
+    "setup:mcp": "node scripts/setup-mcp.cjs",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
     "desktop": "node scripts/build-picker.cjs && electron .",
     "build:icons": "node scripts/build-icons.cjs",
-    "pack:win": "node scripts/build-picker.cjs && node scripts/build-installer-ui.cjs && electron-builder --win nsis --x64 --publish never"
+    "pack:win": "node scripts/build-mcp.cjs && node scripts/build-picker.cjs && node scripts/build-installer-ui.cjs && electron-builder --win nsis --x64 --publish never"
   },
   "build": {
     "appId": "com.yuntu.workbench",
@@ -27,9 +29,24 @@
       "package.json",
       "server.json",
       "!electron/acceptance-main.cjs",
+      "!electron/mcp-*.cjs",
+      "!electron/mcp/client.cjs",
+      "!electron/mcp/export-service.cjs",
+      "!electron/mcp/register-tools.cjs",
+      "!electron/mcp/upload-runner.cjs",
       "!electron/native-picker/**/*.cs",
       "!electron/native-picker/**/*.ps1",
       "!electron/native-picker/**/*.manifest"
+    ],
+    "extraResources": [
+      {
+        "from": "build/mcp",
+        "to": "mcp",
+        "filter": [
+          "server.cjs",
+          "transfer.cjs"
+        ]
+      }
     ],
     "win": {
       "target": [
@@ -73,6 +90,7 @@
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261029.1",
+    "@modelcontextprotocol/sdk": "1.32.2",
     "@types/node": "^26.6.6",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
@@ -85,6 +103,7 @@
     "typescript": "^7.0.2",
     "vite": "^8.3.5",
     "vitest": "^5.0.5",
-    "wrangler": "^4.155.0"
+    "wrangler": "^4.155.0",
+    "zod": "4.6.7"
   }
 }

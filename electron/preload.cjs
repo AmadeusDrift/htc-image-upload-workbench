@@ -42,5 +42,9 @@ contextBridge.exposeInMainWorld('desktop',Object.freeze({
  flushManifest:()=>ipcRenderer.invoke('manifest-flush'),
  setUploadActive:active=>ipcRenderer.invoke('upload-active',active),
  onPrepareClose:callback=>{prepareCloseHandler=callback;return()=>{if(prepareCloseHandler===callback)prepareCloseHandler=undefined}},
- onUploadProgress:callback=>{const listener=(_event,value)=>callback(value);ipcRenderer.on('upload-progress',listener);return()=>ipcRenderer.removeListener('upload-progress',listener)}
+ onUploadProgress:callback=>{const listener=(_event,value)=>callback(value);ipcRenderer.on('upload-progress',listener);return()=>ipcRenderer.removeListener('upload-progress',listener)},
+ getMcpConfigStatus:()=>ipcRenderer.invoke('mcp-config-status'),
+ configureMcpClient:client=>ipcRenderer.invoke('mcp-config-apply',client),
+ removeMcpClient:client=>ipcRenderer.invoke('mcp-config-remove',client),
+ testMcpServer:()=>ipcRenderer.invoke('mcp-config-probe')
 }));

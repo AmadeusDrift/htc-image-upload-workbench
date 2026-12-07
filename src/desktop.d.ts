@@ -14,6 +14,15 @@ export interface PackSpoolStats {
  bytes:number;peakBytes:number;packs:number;peakPacks:number;
  reservedBytes:number;peakReservedBytes:number;outstanding:number;peakOutstanding:number;
 }
+export interface McpClientEntry {command:string;args:string[];env?:Record<string,string>}
+export interface McpClientStatusItem {configured:boolean;upToDate:boolean;validPaths:boolean;configPath:string;entry:McpClientEntry|null}
+export interface McpConfigStatus {
+ serverName:string;dataRoot:string;
+ target:{mode:'installed'|'dev';command:string;args:string[];env:Record<string,string>;exists:boolean};
+ antigravity:McpClientStatusItem;codex:McpClientStatusItem;
+ snippets:{antigravityJson:string;codexCommand:string;codexToml:string};
+}
+export interface McpProbeResult {ok:boolean;serverName?:string;version?:string|null;toolCount?:number;tools?:string[];latencyMs:number;error?:string}
 export interface DesktopAPI {
  selectImport?(owner:string,kind:'files'|'folders'|'drop',recurse:boolean,files?:File[]):Promise<DesktopImport|undefined>;
  discardImport?(owner:string,id:string):Promise<void>;
@@ -43,5 +52,9 @@ export interface DesktopAPI {
  saveManifest(data:unknown):Promise<boolean>;saveManifestPatch?(data:unknown):Promise<number>;loadManifest():Promise<any>;loadUserManifest?(ownerId:string):Promise<any>;
  flushManifest():Promise<boolean>;setUploadActive(active:boolean):Promise<boolean>;
  onPrepareClose(callback:()=>Promise<void>):()=>void;
+ getMcpConfigStatus?():Promise<McpConfigStatus>;
+ configureMcpClient?(client:'antigravity'|'codex'|'all'):Promise<McpConfigStatus>;
+ removeMcpClient?(client:'antigravity'|'codex'|'all'):Promise<McpConfigStatus>;
+ testMcpServer?():Promise<McpProbeResult>;
 }
 declare global {interface Window {desktop?:DesktopAPI}}

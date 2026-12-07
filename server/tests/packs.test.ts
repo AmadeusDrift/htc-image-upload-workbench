@@ -192,6 +192,8 @@ it("migrates existing rows and leases without changing direct upload or retentio
     const original=old.prepare("SELECT * FROM files").get();
     const lease=old.prepare("SELECT * FROM leases").get();
     old.exec(readFileSync("server/migrations/0009-packed-uploads.sql","utf8"));
+    old.exec(readFileSync("server/migrations/0010-mockup-tasks.sql","utf8"));
+    old.exec(readFileSync("server/migrations/0011-mockup-devices.sql","utf8"));
     expect(old.prepare("SELECT * FROM files").get()).toMatchObject({...original,packLeaderId:null,packObjectKey:null});
     expect(old.prepare("SELECT * FROM leases").get()).toEqual(lease);
     expect(old.prepare("SELECT * FROM pack_attempts").all()).toHaveLength(0);

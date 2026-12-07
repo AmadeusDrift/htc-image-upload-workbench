@@ -1,0 +1,8 @@
+CREATE TABLE IF NOT EXISTS mockup_devices (
+  id TEXT PRIMARY KEY NOT NULL,
+  proofHash TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS mockup_device_tasks (
+  taskId TEXT PRIMARY KEY NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  deviceId TEXT NOT NULL REFERENCES mockup_devices(id)
+);

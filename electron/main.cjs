@@ -19,9 +19,9 @@ const {createImagePreparer}=require('./compression.cjs');
 const {createPackSpool}=require('./pack-spool.cjs');
 const {createUpdaterController}=require('./updater.cjs');
 
-let uploadActive=false,rendererAvailable=true,closeCoordinator,pendingClose,updateController,nativeClosing=false,updateQuitApproved=false;
+let uploadActive=false,rendererAvailable=true,closeCoordinator,pendingClose,updateController,mcpUpdateGuard,nativeClosing=false,updateQuitApproved=false;
 function requestClose(){if(updateController?.installing)return Promise.resolve(false);nativeClosing=true;return closeCoordinator.request().finally(()=>{nativeClosing=false;updateController?.refreshBusy()})}
-function isBusy(){return nativeClosing||picking||workQueue.scanning||uploadActive||requests.size>0||hashReader.jobs.size>0||imagePreparer.jobs.size>0||packSpool.stats().outstanding>0}
+function isBusy(){return nativeClosing||picking||workQueue.scanning||uploadActive||requests.size>0||hashReader.jobs.size>0||imagePreparer.jobs.size>0||packSpool.stats().outstanding>0||!!mcpUpdateGuard?.busy()}
 async function startNativeWork(operation){updateController?.assertCanStart();try{const work=operation();updateController?.refreshBusy();return await work}finally{updateController?.refreshBusy()}}
 const service=new URL(config.apiBase);if(service.protocol!=='https:')throw Error('Service requires HTTPS');
 const uploadHost=config.uploadHost||'e4ae0f44249c105791d1e64969abc669.r2.cloudflarestorage.com';
@@ -163,15 +163,24 @@ startDesktop({app,log:diagnostics.log,fail:diagnostics.fail,getWindow:()=>win,cr
   close:()=>win.close(),
  });
  const {autoUpdater}=require('electron-updater');
+ if(app.isPackaged&&process.platform==='win32'&&process.versions?.electron)
+  mcpUpdateGuard=require('./update-mcp.cjs').createDesktopMcpGuard({version:app.getVersion()});
  updateController=createUpdaterController({updater:autoUpdater,supported:app.isPackaged&&process.platform==='win32',currentVersion:app.getVersion(),isBusy,
-  prepare:prepareRendererClose,
-  flush:async()=>{await Promise.all([packSpool.clear(),imagePreparer.drain(),manifestStore.flush()])},
-  onState:state=>{if(state.status!=='installing')updateQuitApproved=false;if(!win.isDestroyed()&&!win.webContents.isDestroyed())win.webContents.send('update-state-changed',state)},
+  prepare:()=>{mcpUpdateGuard?.reserve();return prepareRendererClose()},
+  flush:async()=>{await Promise.all([packSpool.clear(),imagePreparer.drain(),manifestStore.flush(),mcpUpdateGuard?.waitForExit()])},
+  onState:state=>{if(state.status!=='installing'){updateQuitApproved=false;mcpUpdateGuard?.release()}if(!win.isDestroyed()&&!win.webContents.isDestroyed())win.webContents.send('update-state-changed',state)},
   // Bypass normal close only after strict persistence succeeds; the coordinator's close would quit too early.
-  quitAndInstall:(...args)=>{updateQuitApproved=true;try{const result=autoUpdater.quitAndInstall(...args);if(result===false)updateQuitApproved=false;return result}catch(error){updateQuitApproved=false;throw error}},
+  quitAndInstall:(...args)=>{mcpUpdateGuard?.handoff();updateQuitApproved=true;try{const result=autoUpdater.quitAndInstall(...args);if(result===false)updateQuitApproved=false;return result}catch(error){updateQuitApproved=false;throw error}},
  });
  handle('update-state',()=>updateController.getState());handle('update-check',()=>updateController.check());handle('update-install',async()=>{await updateController.install();return updateController.getState()});
- win.on('closed',()=>updateController.dispose());
+ const mcpOpts=()=>({isPackaged:app.isPackaged,execPath:process.execPath,isElectron:true,mode:app.isPackaged?'installed':'dev'});
+ const mcpConfig=()=>require('./mcp/client-config.cjs');
+ handle('mcp-config-status',()=>mcpConfig().getClientStatus(mcpOpts()));
+ handle('mcp-config-apply',client=>mcpConfig().configureClients(client,mcpOpts()));
+ handle('mcp-config-remove',client=>mcpConfig().removeClients(client,mcpOpts()));
+ handle('mcp-config-probe',()=>mcpConfig().probeMcpServer(mcpConfig().resolveMcpTarget(mcpOpts())));
+ mcpUpdateGuard?.watch(()=>updateController.refreshBusy());
+ win.on('closed',()=>{updateController.dispose();mcpUpdateGuard?.close(updateQuitApproved)});
  win.on('close',event=>{if(updateQuitApproved||closeCoordinator.approved)return;event.preventDefault();void requestClose().catch(error=>diagnostics.log('close-error',error))});
  diagnostics.log('load-index');await win.loadFile(trustedIndex);diagnostics.log('index-loaded');updateController.start();return win;
 }});app.on('window-all-closed',()=>app.quit());

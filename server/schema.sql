@@ -99,3 +99,13 @@ WHEN NOT EXISTS(SELECT 1 FROM files WHERE packLeaderId=OLD.leaderId
 BEGIN
   INSERT OR IGNORE INTO pack_cleanup(objectKey) VALUES('images/packs/'||OLD.leaderId||'/'||OLD.leaseId);
 END;
+
+CREATE TABLE IF NOT EXISTS mockup_tasks (taskId TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE, expectedImages INTEGER NOT NULL CHECK(expectedImages > 0));
+CREATE TABLE IF NOT EXISTS mockup_devices (
+  id TEXT PRIMARY KEY NOT NULL,
+  proofHash TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS mockup_device_tasks (
+  taskId TEXT PRIMARY KEY NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  deviceId TEXT NOT NULL REFERENCES mockup_devices(id)
+);

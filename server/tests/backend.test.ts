@@ -3,6 +3,7 @@ import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 import { build } from "esbuild";
 import { readFileSync } from "node:fs";
 import worker from "../index";
+import { reserveUploadBatch } from "../concurrency";
 let mf: Miniflare;
 let token: string;
 let groupId: string;
@@ -832,6 +833,9 @@ describe("Worker integration", () => {
       { DB: trackedDB } as Env,
     );
     expect(tracked.status).toBe(200);
+    const inserts = queries.filter(sql => sql.startsWith("INSERT OR IGNORE INTO files("));
+    expect.soft(inserts).toHaveLength(15);
+    expect(inserts.every(sql => (sql.match(/\?/g) || []).length <= 100)).toBe(true);
     const registrationReads = queries.filter((sql) =>
       /^SELECT \* FROM files WHERE taskId=/i.test(sql),
     );
@@ -857,12 +861,33 @@ describe("Worker integration", () => {
       .all();
     expect(before.meta.rows_read).toBeGreaterThanOrEqual(16000);
     expect(bounded.meta.rows_read).toBeLessThan(400);
+    // A small refill must not visit the other 15,998 files in the task.
+    const run = {taskId: task.id, userId: task.userId, deviceId: "refill-test", runId: "batch", demand: 2};
+    const firstGrant = await reserveUploadBatch(db, {...run, fileIds: ["bulk-00000"]});
+    const {fileId, leaseId} = firstGrant.grants[0];
+    let refillReads = 0;
+    const measuredDb = {
+      prepare: db.prepare.bind(db),
+      async batch(statements: D1PreparedStatement[]) {
+        const results = await db.batch(statements);
+        refillReads += results.reduce((sum, result) => sum + result.meta.rows_read, 0);
+        return results;
+      },
+    } as D1Database;
+    const refill = await reserveUploadBatch(measuredDb, {
+      ...run, fileIds: ["bulk-00001"], uploaded: [{fileId, leaseId}],
+    });
+    expect(refill.receipts).toEqual([{fileId, leaseId}]);
+    expect(refill.grants.map(grant => grant.fileId)).toEqual(["bulk-00001"]);
+    expect.soft(refillReads).toBeLessThan(1500);
     console.info(
       "registration D1 rows_read",
       JSON.stringify({
         fixture: 16000,
         previous: before.meta.rows_read,
         bounded99: bounded.meta.rows_read,
+        refillReads,
+        registrationInserts: inserts.length,
       }),
     );
     const pagePlan = await db

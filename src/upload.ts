@@ -50,6 +50,21 @@ export async function retryOperation<T>(operation:()=>Promise<T>,retries:number,
 export async function runLimited<T>(items:T[],operation:(item:T)=>Promise<void>,signal:AbortSignal,limit=5){let cursor=0;await Promise.all(Array.from({length:Math.min(limit,items.length)},async()=>{while(!signal.aborted&&cursor<items.length){const item=items[cursor++];await operation(item)}}))}
 export class UploadEngine {
  state:UploadState={items:[],status:'idle'};
+ private producer?:{name:string;expected:number;read:()=>{items:QueueItem[];sealed:boolean}};
+ async streamMockup(groupId:string,batchId:string,name:string,expected:number,read:()=>{items:QueueItem[];sealed:boolean}){
+  if(this.running || !this.ownerId || !Number.isSafeInteger(expected) || expected<1)throw Error('云图套图任务无效');
+  if(this.state.clientTaskId && this.state.clientTaskId!==batchId)throw Error('云图批次身份不一致');
+  if(this.state.groupId && this.state.groupId!==groupId)throw Error('本批业务账号已变化');
+  this.state.clientTaskId=batchId;this.state.transportMode='packed-v1';this.state.batchMode='chunked-v1';
+  this.producer={name,expected,read};
+  try{
+   const initial=read();this.state.items.push(...initial.items);
+   if(!this.state.items.length)throw Error('尚无已完成的套图');
+   await this.runGroup(groupId);
+   if(this.state.status!=='completed'||this.state.items.length!==expected||this.state.items.some(i=>i.status!=='success'||!i.url))
+    throw Error(this.state.error||this.state.items.find(i=>i.error)?.error||'云图交付尚未完成');
+  }finally{this.producer=undefined}
+ }
  private ownerEpoch=0;private ownerId='';private restored:any;private restoreReady:Promise<void>=Promise.resolve();private files=new Map<string,File>();private controller?:AbortController;private running=false;private options={retries:3,scanSubfolders:true,checkDuplicates:true,notify:true,batchUpload:false};private apiBase='';private deviceId='';private generation=0;
  private speed?:UploadSpeed;
  private packedUpload=false;
@@ -65,7 +80,7 @@ export class UploadEngine {
  private transfers = new Map<QueueItem,ActiveUpload>();
  private nativeTransfers = new Map<string,QueueItem>();
  private selectionEpoch=0;private uiTimer?:ReturnType<typeof setTimeout>;private persistTimer?:ReturnType<typeof setTimeout>;private persistDirty=false;private saveInFlight?:Promise<void>;private drain?:Promise<void>;private resolveDrain?:()=>void;
- constructor(private callback:(state:UploadState)=>void,private config:{apiBase?:string;deviceId?:string;getToken?:()=>string|null}={}){
+ constructor(private callback:(state:UploadState)=>void,private config:{apiBase?:string;deviceId?:string;getToken?:()=>string|null;onMockupConfirmed?:(id:string)=>void}={}){
   if(typeof window!=='undefined'&&window.desktop){window.desktop.onUploadProgress(({fileId,loaded,total})=>{if(this.packProgress(fileId,loaded))return;const item=this.speed ? this.nativeTransfers.get(fileId) : this.state.items.find(i=>i.nativeId===fileId);if(item&&item.status==='uploading')this.progress(item,loaded,total)});this.restoreReady=bounded(()=>window.desktop!.loadManifest(),undefined,8000,'本地任务读取超时，请检查磁盘状态').then(data=>{this.restored=data;if(data?.recoveryWarning)this.state.persistenceError=data.recoveryWarning}).catch(e=>{this.restored=null;this.state.persistenceError=String(e);this.emit(false,true)});window.desktop.onPrepareClose?.(async()=>{await this.pause();await this.flushManifest()})}
  }
  async bindUser(userId:string){
@@ -111,7 +126,9 @@ export class UploadEngine {
   this.state.worklist=this.jobs;this.state.legacyAhead=this.legacyAhead;
   const large=this.state.items.length>=1000;
   const publish=()=>{this.uiTimer=undefined;this.callback({...this.state,items:this.state.items.map(item=>({...item}))})};
-  if(immediate??(persist&&!large)){clearTimeout(this.uiTimer);publish()}else if(!this.uiTimer)this.uiTimer=setTimeout(publish,large?250:100);
+  if(!this.config.onMockupConfirmed){
+   if(immediate??(persist&&!large)){clearTimeout(this.uiTimer);publish()}else if(!this.uiTimer)this.uiTimer=setTimeout(publish,large?250:100);
+  }
   if(persist&&typeof window!=='undefined'&&window.desktop){
    this.persistDirty=true;
    if(window.desktop.saveManifestPatch)this.scheduleCheckpoint(this.checkpoint.needsSeed(this.state.items)?0:large?1000:250);
@@ -233,7 +250,10 @@ export class UploadEngine {
   },signal,60000,'图片读取超时，请检查源文件');
  }
  private applyRemote(item:QueueItem,file:any){
-  item.blocked=false;if(file.status==='success'&&typeof file.url==='string'&&(file.url.startsWith('https://')||file.url.startsWith('http://'))){if(item.status!=='success'||item.url!==file.url)this.markCheckpoint(item);item.status='success';item.progress=100;item.url=file.url;item.error=undefined;return true}if(file.status==='deleted'||file.status==='expired'){this.markCheckpoint(item);item.status='failed';item.progress=0;item.url=undefined;item.blocked=true;item.error=file.status==='deleted'?'服务器文件已删除，请清空队列后重新选择图片':'服务器文件已过期，请清空队列后重新选择图片'}return false}
+  if(this.producer && (file.clientId!==item.id || file.taskId!==this.state.taskId ||
+    file.groupId!==this.state.groupId || file.sha256!==item.sha256 || file.size!==item.size ||
+    file.relativePath!==item.relativePath || item.fileId!==file.id))throw Error('云图回执与本批套图文件不一致');
+  item.blocked=false;if(file.status==='success'&&typeof file.url==='string'&&(file.url.startsWith('https://')||file.url.startsWith('http://'))){if(item.status!=='success'||item.url!==file.url)this.markCheckpoint(item);this.config.onMockupConfirmed?.(item.id);item.status='success';item.progress=100;item.url=file.url;item.error=undefined;return true}if(file.status==='deleted'||file.status==='expired'){this.markCheckpoint(item);item.status='failed';item.progress=0;item.url=undefined;item.blocked=true;item.error=file.status==='deleted'?'服务器文件已删除，请清空队列后重新选择图片':'服务器文件已过期，请清空队列后重新选择图片'}return false}
  private async reconcile(signal:AbortSignal){
   const byId=new Map<string,any>(),byClientId=new Map<string,any>(),seenCursors=new Set<string>();let cursor:string|undefined;
   const wantedIds=new Set(this.state.items.map(i=>i.fileId)),wantedClients=new Set(this.state.items.map(i=>i.id));
@@ -871,7 +891,13 @@ export class UploadEngine {
   };
   try {
    publish();
-   while (queue.length || active.size || preparation || receipts.size || confirming.size || confirmation || packed&&offset<pending.length || next&&'error' in next) {
+   let sealed=!this.producer;
+   while (!sealed || queue.length || active.size || preparation || receipts.size || confirming.size || confirmation || packed&&offset<pending.length || next&&'error' in next) {
+    if(!sealed && this.producer){
+     const incoming=this.producer.read();
+     this.state.items.push(...incoming.items);pending.push(...incoming.items);sealed=incoming.sealed;
+     if(sealed && this.state.items.length!==this.producer.expected)throw Error('封存清单与本批已生成图片数量不符');
+    }
     aborted(signal);
     if(this.checkpointFailure)throw this.checkpointFailure;
     if(confirmationError)throw confirmationError;
@@ -888,7 +914,7 @@ export class UploadEngine {
      if(!newlyPrepared.size)prefetch();
     }
     if(!queue.length&&!active.size&&!receipts.size&&!confirming.size&&!confirmation){
-     if(!preparation)break;
+     if(!preparation){if(sealed)break;await wait(150,signal);continue;}
      publish();
      await preparation;
      continue;
@@ -957,8 +983,9 @@ export class UploadEngine {
   await this.saveThrough(this.state.items.slice(0,CHECKPOINT_PAGE_SIZE));
   aborted(signal);
   if(!this.state.taskId){
-   const name=(this.state.groupTicket?this.jobs[0]?.name:undefined)||'图片上传 '+new Date().toLocaleString();
-   const data=await this.control('/tasks',{groupId,clientTaskId:this.state.clientTaskId,name},signal);
+   const name=this.producer?.name||(this.state.groupTicket?this.jobs[0]?.name:undefined)||'图片上传 '+new Date().toLocaleString();
+   const data=await this.control('/tasks',{groupId,clientTaskId:this.state.clientTaskId,name,...(this.producer?{sourceClient:'mockup',expectedImages:this.producer.expected}:{})},signal);
+   if(this.producer && data.task.sourceClient!=='mockup')throw Error('云图后端尚未启用套图接入');
    aborted(signal);
    this.state.taskId=data.task.id;this.freshGroup=false;
    this.emit();
@@ -970,7 +997,7 @@ export class UploadEngine {
   }
   const retryPacks=new Set(onlyIds?this.state.items.filter(item=>item.packKey&&onlyIds.has(item.id)).map(item=>item.packKey):[]);
   const pending=this.state.items.filter(item=>item.status!=='success'&&!item.blocked&&(!onlyIds||onlyIds.has(item.id)||retryPacks.has(item.packKey)));
-  if(useBatch&&uploadRunId&&pending.length){
+  if(useBatch&&uploadRunId&&(pending.length||this.producer)){
    this.preparing(pending.length);
    if(this.state.transportMode==='packed-v1')await this.uploadBatch([],pending,uploadRunId,signal,true);
    else{

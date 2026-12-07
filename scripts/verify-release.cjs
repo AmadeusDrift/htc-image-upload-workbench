@@ -21,6 +21,10 @@ const metadata=updaterRequire('js-yaml').load(fs.readFileSync(path.join(root,'la
 const updateConfig=updaterRequire('js-yaml').load(fs.readFileSync(path.join(root,'win-unpacked/resources/app-update.yml'),'utf8'));
 const entries=asar.listPackage(archive);
 const checks={version:pkg.version,customFrame:main.includes('frame:false'),titlebar:js.includes('desktop-titlebar'),backupStore:asar.extractFile(archive,'electron/manifest.cjs').length>0,hashCancel:asar.extractFile(archive,'electron/hash.cjs').length>0,iconEmbedded:installedExecutable.includes(png),installerExecutable:executable.subarray(0,2).toString()==='MZ',updaterIncluded:asar.extractFile(archive,'electron/updater.cjs').length>0,stableAppIdentity:pkg.name==='yuntu-workbench'&&sourcePackage.build.appId==='com.yuntu.workbench',feedConfigured:updateConfig.url===sourcePackage.build.publish[0].url&&updateConfig.useMultipleRangeRequest===false,metadataMatches:metadata.version===version&&metadata.files?.[0]?.url===artifact&&metadata.files[0].size===executable.length&&metadata.files[0].sha512===crypto.createHash('sha512').update(executable).digest('base64'),blockmapPresent:fs.statSync(file+'.blockmap').size>0,privateAcceptanceExcluded:!entries.some(entry=>/acceptance-main|yuntu-release-private|\.publish-/.test(entry)),bytes:executable.length,sha256:crypto.createHash('sha256').update(executable).digest('hex')};
+checks.mcpIncluded = ['server.cjs', 'transfer.cjs'].every(name => {
+  const bundled = fs.readFileSync(path.join(root, 'win-unpacked/resources/mcp', name));
+  return bundled.length > 0 && bundled.equals(fs.readFileSync(path.join('build/mcp', name)));
+});
 if(Object.values(checks).some(x=>x===false)||pkg.version!==version)throw Error('Package verification failed');
 const deliveryDirectory=path.resolve(process.argv[3] || '../云图工作台安装包');
 fs.mkdirSync(deliveryDirectory,{recursive:true});

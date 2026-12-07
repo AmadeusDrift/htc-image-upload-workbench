@@ -2,7 +2,7 @@
 
 **htc传图工具台 / HTC 图片上传工作台**
 
-公司内部图片上传工具，包含 Windows Electron 客户端、React 网页界面与 Cloudflare Workers 服务端。源码版本 **1.5.1**。
+公司内部图片上传工具，包含 Windows Electron 客户端、React 网页界面与 Cloudflare Workers 服务端。源码版本 **1.6.0**。
 
 ## 功能
 
@@ -31,6 +31,56 @@
 | `docs/` | 部署说明与历史实施方案 |
 
 D1 保存用户、权限、任务、元数据和上传租约，R2 保存图片。客户端获得短期预签名 URL 后直传 R2，服务端确认对象后生成公开图片地址。
+
+## 全功能 MCP 接入（支持 Antigravity 与 Codex）
+
+1.6.0 安装包内置全功能本机 Stdio MCP 服务（`resources/mcp/server.cjs`），支持 **Antigravity** 和 **Codex** 同时调用云图工作台全部功能，员工电脑无需单独安装 Node.js。
+
+### 一键配置（推荐）
+
+- **桌面端界面**：打开云图工作台 → **设置 → MCP 接入**，可一键配置 Antigravity 和 Codex、查看配置状态并运行握手自检。
+- **命令行脚本**：
+  ```powershell
+  # 自动识别安装版或开发版，一键写入 Antigravity 与 Codex 并运行自检
+  npm run setup:mcp -- --client all --check
+  # 如需仅配置开发版源码构建产物
+  node scripts/setup-mcp.cjs --client all --mode dev --check
+  ```
+
+### 手动配置参考
+
+- **Antigravity**（`%USERPROFILE%\.gemini\config\mcp_config.json`）：
+  ```json
+  {
+    "mcpServers": {
+      "yuntu": {
+        "command": "C:\\Users\\<用户>\\AppData\\Local\\Programs\\yuntu-workbench\\云图工作台.exe",
+        "args": [
+          "C:\\Users\\<用户>\\AppData\\Local\\Programs\\yuntu-workbench\\resources\\mcp\\server.cjs"
+        ],
+        "env": {
+          "ELECTRON_RUN_AS_NODE": "1"
+        }
+      }
+    }
+  }
+  ```
+- **Codex**（`%USERPROFILE%\.codex\config.toml` 或 CLI）：
+  ```powershell
+  $yuntuDir = Join-Path $env:LOCALAPPDATA 'Programs/yuntu-workbench'
+  codex mcp add yuntu --env ELECTRON_RUN_AS_NODE=1 -- (Join-Path $yuntuDir '云图工作台.exe') (Join-Path $yuntuDir 'resources/mcp/server.cjs')
+  ```
+
+### 已覆盖 MCP 工具清单（共 24 项）
+
+- **系统与会话**：`get_capabilities`、`list_operators`、`auth_session`（状态/操作员免密进入/账密登录/切换默认业务账号/登出/首次初始化/改密）
+- **通用批量上传**：`scan_upload_sources`、`create_upload_job`、`list_upload_jobs`、`get_upload_job`、`control_upload_job`（暂停/恢复/仅重试失败/取消，后台 worker 断点续传与 20,000 张分批）
+- **PSD 套图备用补传（向后兼容 1.5.2）**：`submit_upload`、`get_upload`、`control_upload`
+- **上传记录与文件管理**：`list_tasks`、`get_task_detail`、`rename_task`、`list_files`、`get_file_detail`、`delete_files`（需 `confirm: true`）
+- **快照链接导出**：`export_links`（支持按产品/逐张明细布局、Excel `.xlsx` / CSV / JSON 输出与快照一致性校验）
+- **设置、存储与管理员**：`get_settings`、`update_settings`、`manage_storage`、`manage_groups`、`manage_users`、`list_audit_logs`
+
+所有本地 MCP 会话、通用上传队列与 PSD 补传回执均保存在 `%LOCALAPPDATA%\YuntuWorkbench\mcp`，升级或重连后继续沿用原目录。
 
 ## 开发与验证
 

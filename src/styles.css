@@ -235,3 +235,16 @@
   .workbench-dialog { padding: 15px; }
   .upload-page > .toast { bottom: 70px; }
 }
+
+.mcp-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 16px; flex-wrap: wrap; }
+.mcp-header p { margin: 6px 0 0; font-size: 13px; }
+.mcp-client-list { display: grid; gap: 14px; margin-top: 14px; }
+.mcp-client-card { border: 1px solid var(--border); border-radius: 9px; padding: 16px 18px; background: #fbfdff; }
+.mcp-client-card > header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
+.mcp-client-card > header strong { display: block; font-size: 15px; color: #132d5c; }
+.mcp-client-card > header small { display: block; margin-top: 3px; }
+.mcp-path { display: flex; align-items: baseline; gap: 6px; font-size: 12px; color: #586e8b; margin-top: 6px; }
+.mcp-path > span { flex: none; }
+.mcp-path > code { font-family: Consolas, "Microsoft YaHei UI", monospace; background: #edf4ff; color: #1a3b6e; padding: 2px 6px; border-radius: 4px; overflow-wrap: anywhere; user-select: text; }
+.mcp-actions { margin-top: 14px; }
+.mcp-actions button { min-height: 34px; padding: 6px 12px; font-size: 13px; }

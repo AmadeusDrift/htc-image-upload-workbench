@@ -143,17 +143,21 @@ export async function reserveUploadBatch(db: D1Database, input: BatchRequest, al
     uploadDemand(db, userId, deviceId, time, runId, demand),
   ];
   if (uploaded?.length) statements.push(db.prepare(`
-    UPDATE leases SET uploadedAt=?,expiresAt=?
-    WHERE userId=? AND deviceId=? AND runId=? AND expiresAt>? AND uploadedAt IS NULL
-      AND fileId IN (SELECT id FROM files WHERE taskId=? AND status='uploading')
-      AND EXISTS (SELECT 1 FROM json_each(?) j
-        WHERE json_extract(j.value,'$.leaseId')=leases.id AND json_extract(j.value,'$.fileId')=leases.fileId)
-    `).bind(time,time+CONFIRM_TTL_MS,userId,deviceId,runId,time,taskId,JSON.stringify(uploaded)));
+    WITH incoming AS MATERIALIZED (
+      SELECT value->>'$.leaseId' AS leaseId, value->>'$.fileId' AS fileId FROM json_each(?)
+    )
+    UPDATE leases SET uploadedAt=?, expiresAt=? FROM incoming r
+    WHERE leases.id=r.leaseId AND leases.fileId=r.fileId
+      AND leases.userId=? AND leases.deviceId=? AND leases.runId=?
+      AND leases.expiresAt>? AND leases.uploadedAt IS NULL
+      AND EXISTS (SELECT 1 FROM files f WHERE f.id=r.fileId AND f.taskId=? AND f.status='uploading')
+    `).bind(JSON.stringify(uploaded),time,time+CONFIRM_TTL_MS,userId,deviceId,runId,time,taskId));
   if (fileIds.length) statements.push(
+    // Drive file lookups from the short request list even for very large tasks.
     db.prepare(`${capacity}, actor(device,run,user,task) AS (VALUES(?,?,?,?))
       INSERT INTO leases(id,fileId,userId,deviceId,expiresAt,runId)
       SELECT lower(hex(randomblob(16))),f.id,actor.user,actor.device,?,actor.run
-      FROM actor, json_each(?) AS input JOIN files f ON f.id=input.value
+      FROM json_each(?) AS input CROSS JOIN files f ON f.id=input.value CROSS JOIN actor
       WHERE f.taskId=actor.task AND f.expiresAt>strftime('%Y-%m-%dT%H:%M:%fZ','now') AND f.status IN('pending','failed','uploading')
         AND (f.packLeaderId IS NULL OR (?=1 AND f.packLeaderId=f.id))
         AND NOT EXISTS(SELECT 1 FROM leases WHERE fileId=f.id)
